@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
+import numpy as np
 from datetime import date
 from model.weight_model import predict_weight
 
@@ -8,7 +9,7 @@ from model.weight_model import predict_weight
 # =========================
 # PAGE CONFIG
 # =========================
-st.set_page_config(page_title="Fitness Calorie Tracker", page_icon="🔥", layout="wide")
+st.set_page_config(page_title="Fitness Calorie Tracker", layout="wide")
 
 # =========================
 # SESSION STATE
@@ -38,29 +39,97 @@ def save_user(username, password):
 # =========================
 def save_daily_log(intake=0, burned=0, weight=None, steps=0, distance=0.0, water_intake=0.0, sleep_hours=0.0, notes=""):
     today = date.today().isoformat()
+    username = st.session_state.get("username", "default")  # Get current user
+    
+    # Define correct column order matching CSV structure
+    correct_columns = ["date", "weight", "intake", "burned", "steps", "distance", "water_intake", "sleep_hours", "notes", "username"]
+    
     try:
         df = pd.read_csv("data/daily_log.csv")
-    except:
-        df = pd.DataFrame(columns=["date", "weight", "intake", "burned", "steps", "distance", "water_intake", "sleep_hours", "notes"])
+        # Clean up corrupted rows - remove rows where date is not a valid date format
+        if "date" in df.columns:
+            # Convert date column to string and check if it's a valid date format
+            df = df[df["date"].astype(str).str.match(r'^\d{4}-\d{2}-\d{2}$', na=False)]
+        
+        # Ensure username column exists (for backward compatibility)
+        if "username" not in df.columns:
+            df["username"] = "default"  # Assign existing data to default user
+        
+        # Remove rows where username is in wrong column (data corruption)
+        if "date" in df.columns:
+            # Check if date column contains username values (corruption)
+            df = df[~df["date"].astype(str).str.contains("user", case=False, na=False)]
+        
+        # Ensure all required columns exist
+        for col in correct_columns:
+            if col not in df.columns:
+                df[col] = None
+        
+        # Reorder columns to match correct structure
+        df = df[correct_columns]
+    except FileNotFoundError:
+        df = pd.DataFrame(columns=correct_columns)
+    except Exception:
+        df = pd.DataFrame(columns=correct_columns)
 
-    if today in df["date"].values:
+    # Check if entry exists for today AND current user
+    user_today_mask = (df["date"] == today) & (df["username"] == username)
+    
+    if user_today_mask.any():
+        # Update existing entry for this user (preserve targets)
         if weight is not None:
-            df.loc[df["date"] == today, "weight"] = weight
-        df.loc[df["date"] == today, "intake"] += intake
-        df.loc[df["date"] == today, "burned"] += burned
-        df.loc[df["date"] == today, "steps"] += steps
-        df.loc[df["date"] == today, "distance"] += distance
-        df.loc[df["date"] == today, "water_intake"] += water_intake
-        df.loc[df["date"] == today, "sleep_hours"] += sleep_hours
+            df.loc[user_today_mask, "weight"] = weight
+        df.loc[user_today_mask, "intake"] = df.loc[user_today_mask, "intake"].fillna(0) + intake
+        df.loc[user_today_mask, "burned"] = df.loc[user_today_mask, "burned"].fillna(0) + burned
+        df.loc[user_today_mask, "steps"] = df.loc[user_today_mask, "steps"].fillna(0) + steps
+        df.loc[user_today_mask, "distance"] = df.loc[user_today_mask, "distance"].fillna(0) + distance
+        df.loc[user_today_mask, "water_intake"] = df.loc[user_today_mask, "water_intake"].fillna(0) + water_intake
+        df.loc[user_today_mask, "sleep_hours"] = df.loc[user_today_mask, "sleep_hours"].fillna(0) + sleep_hours
         if notes:
-            df.loc[df["date"] == today, "notes"] = notes
+            df.loc[user_today_mask, "notes"] = notes
+        # Preserve targets if they exist (don't overwrite with None)
+        if "target_intake" in df.columns:
+            existing_target_intake = df.loc[user_today_mask, "target_intake"].iloc[0] if not df.loc[user_today_mask, "target_intake"].isna().all() else None
+            if existing_target_intake is not None:
+                df.loc[user_today_mask, "target_intake"] = existing_target_intake
+        if "target_burned" in df.columns:
+            existing_target_burned = df.loc[user_today_mask, "target_burned"].iloc[0] if not df.loc[user_today_mask, "target_burned"].isna().all() else None
+            if existing_target_burned is not None:
+                df.loc[user_today_mask, "target_burned"] = existing_target_burned
     else:
-        df = pd.concat([
-            df,
-            pd.DataFrame([[today, weight, intake, burned, steps, distance, water_intake, sleep_hours, notes]], 
-                         columns=df.columns)
-        ])
+        # Create new entry for this user with correct column order
+        # Get latest targets from user's history (most recent non-null values)
+        user_data = df[df["username"] == username]
+        latest_target_intake = None
+        latest_target_burned = None
+        if not user_data.empty:
+            if "target_intake" in user_data.columns:
+                target_intake_vals = user_data["target_intake"].dropna()
+                if not target_intake_vals.empty:
+                    latest_target_intake = float(target_intake_vals.iloc[-1])
+            if "target_burned" in user_data.columns:
+                target_burned_vals = user_data["target_burned"].dropna()
+                if not target_burned_vals.empty:
+                    latest_target_burned = float(target_burned_vals.iloc[-1])
+        
+        new_row = pd.DataFrame([{
+            "date": today,
+            "weight": weight,
+            "intake": intake,
+            "burned": burned,
+            "steps": steps,
+            "distance": distance,
+            "water_intake": water_intake,
+            "sleep_hours": sleep_hours,
+            "notes": notes,
+            "username": username,
+            "target_intake": latest_target_intake,
+            "target_burned": latest_target_burned
+        }])
+        df = pd.concat([df, new_row], ignore_index=True)
 
+    # Save with correct column order
+    df = df[correct_columns]
     df.to_csv("data/daily_log.csv", index=False)
 
 
@@ -69,7 +138,7 @@ def save_daily_log(intake=0, burned=0, weight=None, steps=0, distance=0.0, water
 # =========================
 
 if not st.session_state.logged_in:
-    # 🏋️ PROJECT TITLE
+    #  PROJECT TITLE
     st.markdown(
         """
         <h1 style="text-align:center; color:#ff4b4b;">
@@ -109,13 +178,15 @@ if not st.session_state.logged_in:
     else:
         if st.button("Signup"):
             if not username or not password:
-                st.error("Please fill all fields ❌")
+                st.error("Please fill all fields ")
             elif username in users_df["username"].values:
-                st.error("Username already exists ❌")
+                st.error("Username already exists ")
             else:
                 save_user(username, password)
-                st.success("Signup successful! Now login.")
-                st.rerun()
+                 
+                st.success(" Signup Successful! Your account has been created.")
+                st.info("💡 Please switch to 'Login' option above and enter your username and password to access your account.")
+                # Don't rerun immediately - let user see the success message
 
 # =========================
 # MAIN APP
@@ -125,7 +196,7 @@ else:
     st.markdown(
         f"""
         <div style="display:flex; justify-content:flex-end; font-size:18px; font-weight:600;">
-            👋 Hi, {st.session_state.username}
+             Hi, {st.session_state.username}
         </div>
         """,
         unsafe_allow_html=True
@@ -146,12 +217,12 @@ else:
     # =========================
     # SIDEBAR
     # =========================
-    st.sidebar.title("📌 Dashboard")
+    st.sidebar.title(" Dashboard")
     menu = st.sidebar.radio(
         "Navigation",
-        ["🏠 Home", "🍎 Calorie Intake", "🏃 Calories Burned", "⚖️ Weight Goal", "📊 Progress"]
+        [" Home", " Calorie Intake", " Calories Burned", " Weight Goal", " Progress"]
     )
-    st.sidebar.button("🚪 Logout", on_click=lambda: st.session_state.clear())
+    st.sidebar.button(" Logout", on_click=lambda: st.session_state.clear())
     
     # =========================
     # DEVELOPER INFO
@@ -169,30 +240,75 @@ else:
     # =========================
     # HOME
     # =========================
-    if menu == "🏠 Home":
-        st.title("🏋️ Fitness Calorie Tracker")
+    if menu == " Home":
+        st.title(" Fitness Calorie Tracker")
 
-        try:
-            df = pd.read_csv("data/daily_log.csv")
-        except:
-            df = pd.DataFrame(columns=["date", "weight", "intake", "burned", "steps", "distance", "water_intake", "sleep_hours", "notes"])
-
+        # Initialize with empty DataFrame
+        df = pd.DataFrame()
         today = date.today().isoformat()
-        today_data = df[df["date"] == today]
+        
+        try:
+            df_all = pd.read_csv("data/daily_log.csv")
+            # Clean corrupted rows - remove rows where date contains username
+            if "date" in df_all.columns:
+                df_all = df_all[df_all["date"].astype(str).str.match(r'^\d{4}-\d{2}-\d{2}$', na=False)]
+                df_all = df_all[~df_all["date"].astype(str).str.contains("user", case=False, na=False)]
+            
+            # Filter by current user - ensure username column exists and filter properly
+            if "username" in df_all.columns:
+                df = df_all[df_all["username"] == st.session_state.username].copy()
+            else:
+                # If no username column, create empty DataFrame for new users
+                df = pd.DataFrame()
+        except FileNotFoundError:
+            df = pd.DataFrame()
+        except Exception:
+            df = pd.DataFrame()
 
-        intake = today_data["intake"].sum() if not today_data.empty else 0
-        burned = today_data["burned"].sum() if not today_data.empty else 0
+        # Filter today's data for current user only
+        if not df.empty and "date" in df.columns:
+            today_data = df[df["date"] == today].copy()
+        else:
+            today_data = pd.DataFrame()
 
+        # Calculate values - ensure they default to 0 for new users
+        if not today_data.empty:
+            intake = float(today_data["intake"].sum()) if "intake" in today_data.columns else 0.0
+            burned = float(today_data["burned"].sum()) if "burned" in today_data.columns else 0.0
+            # Get weight - handle NaN/None properly
+            if "weight" in today_data.columns and not today_data["weight"].isna().all():
+                weight_value = today_data["weight"].dropna()
+                if not weight_value.empty:
+                    current_weight = float(weight_value.iloc[0])
+                else:
+                    current_weight = None
+            else:
+                    current_weight = None
+        else:
+            intake = 0.0
+            burned = 0.0
+            current_weight = None
+
+        # If user provided a current weight in Weight Goal, use that for Home metric
+        if "current_weight_from_goal" in st.session_state:
+            try:
+                current_weight = float(st.session_state["current_weight_from_goal"])
+            except Exception:
+                pass
+
+        # Display metrics - all synced with actual data
         col1, col2, col3 = st.columns(3)
-        col1.metric("🔥 Calories Burned Today", f"{burned:.0f} kcal", delta=f"{burned-500:.0f} kcal")
-        col2.metric("🍽️ Calories Intake Today", f"{intake:.0f} kcal", delta=f"{intake-2200:.0f} kcal")
-        col3.metric("⚖️ Current Weight", f"{today_data['weight'].values[0]:.1f} kg" if not today_data.empty and today_data['weight'].values[0] else "N/A")
+        
+        # Display simple metrics based solely on intake and burned values
+        col1.metric(" Calories Burned Today", f"{burned:.0f} kcal")
+        col2.metric(" Calories Intake Today", f"{intake:.0f} kcal")
+        col3.metric(" Current Weight", f"{current_weight:.1f} kg" if current_weight is not None else "N/A")
 
 
     # =========================
     # CALORIE INTAKE
     # =========================
-    elif menu == "🍎 Calorie Intake":
+    elif menu == " Calorie Intake":
         st.header(" Food Intake Analyzer")
 
         food_input = st.text_input("Enter Food Names (comma separated)")
@@ -202,19 +318,19 @@ else:
 
         if st.button("Calculate Intake"):
             if not food_input.strip():
-                st.error("Please enter at least one food ❌")
+                st.error("Please enter at least one food ")
             else:
                 food_list = [f.strip() for f in food_input.split(",")]
                 if quantities_input.strip():
                     quantity_list = [float(q.strip()) for q in quantities_input.split(",")]
                     if len(quantity_list) != len(food_list):
-                        st.error("Number of quantities must match number of foods ❌")
+                        st.error("Number of quantities must match number of foods ")
                         st.stop()
                 else:
                     quantity_list = [100] * len(food_list)  # default 100g if no quantity
 
                 total_calories = 0
-                st.subheader("🍴 Food Calories")
+                st.subheader(" Food Calories")
                 for food, qty in zip(food_list, quantity_list):
                     result = food_df[food_df["Food"].str.lower() == food.lower()]
                     if not result.empty:
@@ -224,12 +340,12 @@ else:
                         st.write(f"{food} ({qty} g): {calories:.2f} kcal")
                         save_daily_log(intake=calories)
                     else:
-                        st.warning(f"{food} not found in database ❌")
+                        st.warning(f"{food} not found in database ")
 
-                st.success(f"🔥 Total Calories: {total_calories:.2f} kcal")
+                st.success(f" Total Calories: {total_calories:.2f} kcal")
 
                 if target_calories > 0:
-                    st.subheader("📌 Quantities for Target Calories")
+                    st.subheader(" Quantities for Target Calories")
                     for food in food_list:
                         result = food_df[food_df["Food"].str.lower() == food.lower()]
                         if not result.empty:
@@ -241,8 +357,8 @@ else:
     # =========================
     # CALORIES BURNED
     # =========================
-    elif menu == "🏃 Calories Burned":
-        st.header("🏃 Walking Calorie Estimator")
+    elif menu == " Calories Burned":
+        st.header(" Walking Calorie Estimator")
 
         weight = st.number_input("Weight (kg)", min_value=1, value=70)
         distance = st.number_input("Distance (km, optional)", min_value=0.0, step=0.1, value=0.0)
@@ -252,14 +368,14 @@ else:
             # Calculate calories from distance
             if distance > 0:
                 calories = weight * distance * 0.9
-                st.success(f"✅ Calories Burned for {distance} km: {calories:.2f} kcal")
+                st.success(f" Calories Burned for {distance} km: {calories:.2f} kcal")
                 save_daily_log(burned=calories)
 
             # Calculate distance required for target calories
             if target_calories > 0:
                 if weight > 0:
                     required_distance = target_calories / (weight * 0.9)
-                    st.info(f"🏃 Distance required to burn {target_calories:.2f} kcal: {required_distance:.2f} km")
+                    st.info(f" Distance required to burn {target_calories:.2f} kcal: {required_distance:.2f} km")
                 else:
                     st.error("Weight must be greater than 0 to calculate required distance.")
 
@@ -272,72 +388,139 @@ else:
     # =========================
     # WEIGHT GOAL
     # =========================
-    elif menu == "⚖️ Weight Goal":
-        st.header("⚖️ Weight Gain / Loss Planner")
+    elif menu == " Weight Goal":
+        st.header(" Weight Gain / Loss Planner")
 
         current_weight = st.number_input("Current Weight (kg)", min_value=1, value=70)
         target_weight = st.number_input("Target Weight (kg)", min_value=1, value=72)
         days = st.number_input("Time Period (days)", min_value=1, value=30)
-
+        
+        st.markdown("---")
         if st.button("Calculate Plan"):
-            # Save current weight to daily log
-            save_daily_log(weight=current_weight)
-            
+            # Calculate required daily surplus/deficit based on weight change only
             diff = target_weight - current_weight
             total_calories = diff * 7700
             daily_calories = total_calories / days
 
-            if diff > 0:
-                st.success(f"You need a **daily surplus of {daily_calories:.0f} kcal** to gain {diff:.1f} kg.")
-                st.subheader("🍽️ Recommended High-Calorie Foods")
-                st.table(food_df.sort_values("Calories", ascending=False).head(5))
-                st.info("Tip: Eat frequently, add nuts, milk, bananas, peanut butter.")
-            elif diff < 0:
-                st.warning(f"You need a **daily deficit of {abs(daily_calories):.0f} kcal** to lose {abs(diff):.1f} kg.")
-                st.subheader("🥗 Recommended Low-Calorie Foods")
-                st.table(food_df.sort_values("Calories").head(5))
-                st.info("Tip: Walk daily, avoid sugar, eat vegetables & lean protein.")
+            # Persist current weight and plan so they remain across navigation
+            st.session_state["current_weight_from_goal"] = current_weight
+            st.session_state["weight_goal_last"] = {"diff": diff, "daily_calories": daily_calories}
+
+        # If a plan was calculated previously, show it (persisted in session_state)
+        if "weight_goal_last" in st.session_state:
+            last = st.session_state.get("weight_goal_last", {})
+            diff = last.get("diff", None)
+            daily_calories = last.get("daily_calories", None)
+
+            if diff is None or daily_calories is None:
+                st.info("No plan calculated yet.")
             else:
-                st.info("You are already at your target weight ✅")
+                if diff > 0:
+                    st.success(f"You need a **daily surplus of {daily_calories:.0f} kcal** to gain {diff:.1f} kg.")
+                    st.subheader(" Recommended High-Calorie Foods")
+                    st.table(food_df.sort_values("Calories", ascending=False).head(5))
+                    st.info("Tip: Eat frequently, add nuts, milk, bananas, peanut butter.")
+                elif diff < 0:
+                    st.warning(f"You need a **daily deficit of {abs(daily_calories):.0f} kcal** to lose {abs(diff):.1f} kg.")
+                    st.subheader(" Recommended Low-Calorie Foods")
+                    st.table(food_df.sort_values("Calories").head(5))
+                    st.info("Tip: Walk daily, avoid sugar, eat vegetables & lean protein.")
+                else:
+                    st.info("You are already at your target weight ✅")
 
 
 
                   # =========================
     # PROGRESS
     # =========================
-    elif menu == "📊 Progress":
-        st.header("📊 Fitness Progress")
+    elif menu == " Progress":
+        st.header(" Fitness Progress")
 
         try:
             df = pd.read_csv("data/daily_log.csv")
+            # Clean corrupted rows - remove rows where date contains username
+            if "date" in df.columns:
+                df = df[df["date"].astype(str).str.match(r'^\d{4}-\d{2}-\d{2}$', na=False)]
+                df = df[~df["date"].astype(str).str.contains("user", case=False, na=False)]
+            
+            # Filter by current user
+            if "username" in df.columns:
+                df = df[df["username"] == st.session_state.username].copy()
+            else:
+                df = pd.DataFrame()
         except:
+            df = pd.DataFrame()
+        
+        if df.empty:
             st.warning("No data available yet.")
             st.stop()
 
         today = date.today().isoformat()
-        today_data = df[df["date"] == today]
+        today_data = df[df["date"] == today] if not df.empty else pd.DataFrame()
 
         intake = today_data["intake"].sum() if not today_data.empty else 0
         burned = today_data["burned"].sum() if not today_data.empty else 0
 
         col1, col2 = st.columns(2)
-        col1.metric("🔥 Intake", f"{intake:.0f} kcal")
-        col2.metric("🏃 Burned", f"{burned:.0f} kcal")
+        col1.metric(" Intake", f"{intake:.0f} kcal")
+        col2.metric(" Burned", f"{burned:.0f} kcal")
 
         fig, ax = plt.subplots()
+        # Colors: intake = dark blue, burned = orange (match bar chart)
+        # Move labels slightly away from pie circumference with `labeldistance`
         ax.pie(
             [intake, burned],
             labels=["Intake", "Burned"],
+            colors=["#0b61a4", "#ff8a00"],
             autopct="%1.1f%%",
-            startangle=90
+            startangle=90,
+            labeldistance=1.05,
+            pctdistance=0.6
         )
         ax.set_title("Today Calories")
+        ax.axis('equal')
         st.pyplot(fig)
 
         df["date"] = pd.to_datetime(df["date"])
         weekly = df.tail(7)
         st.subheader("📅 Last 7 Days")
-        st.bar_chart(weekly.set_index("date")[["intake", "burned"]])
+
+        # Prepare 7-day index ending today and aggregate values for those dates
+        weekly_dates = pd.date_range(end=pd.to_datetime(today), periods=7)
+        grouped = weekly.set_index("date").reindex(weekly_dates, fill_value=0)
+
+        intake_vals = grouped["intake"].astype(float).values
+        burned_vals = grouped["burned"].astype(float).values
+
+        # Create grouped bars (separate bars for intake and burned)
+        fig, ax = plt.subplots(figsize=(10, 3))
+        x = np.arange(len(weekly_dates))
+        bar_width = 0.22
+
+        # Draw grid behind bars to avoid grid lines cutting through bars
+        ax.set_axisbelow(True)
+        ax.grid(axis='y', color='#f0f0f0', zorder=0)
+
+        # Colors: intake = dark blue, burned = orange
+        ax.bar(x - bar_width/2, burned_vals, width=bar_width, color="#ff8a00", label="burned", zorder=3, edgecolor='none')
+        ax.bar(x + bar_width/2, intake_vals, width=bar_width, color="#0b61a4", label="intake", zorder=3, edgecolor='none')
+
+        # X-axis labels like "Wed 07"
+        ax.set_xticks(x)
+        ax.set_xticklabels([d.strftime('%a %d') for d in weekly_dates], rotation=0, ha='center')
+
+        # Y limits with a small margin
+        ax.set_ylim(0, max(max(burned_vals.max(), intake_vals.max()), 1) * 1.15)
+
+        # Minimal styling to match provided image
+        ax.set_ylabel('')
+        ax.set_xlabel('')
+        ax.legend(loc='lower left')
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+
+        # Render without expanding to full container width
+        st.pyplot(fig, use_container_width=False)
 
 
 

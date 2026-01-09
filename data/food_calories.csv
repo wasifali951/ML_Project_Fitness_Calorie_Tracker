@@ -1,11 +1,59 @@
 Food,Calories
 Apple,52
 Banana,89
+Orange,47
+Mango,60
+Grapes,69
+Pineapple,50
+Papaya,43
+
 Rice,130
+Brown Rice,123
+White Rice,130
+Chapati,297
 Bread,265
+Oats,389
+Corn,86
+
 Milk,42
+Yogurt,59
+Cheese,402
+Butter,717
+Cream,340
+
 Egg,155
+Chicken Breast,165
 Chicken,239
+Beef,250
+Mutton,294
+Fish,206
+Tuna,132
+
 Pizza,266
 Burger,295
+Pasta,131
+French Fries,312
+Sandwich,250
+Noodles,138
+
 Potato,77
+Sweet Potato,86
+Tomato,18
+Onion,40
+Carrot,41
+Cucumber,16
+Spinach,23
+
+Lentils,116
+Chickpeas,164
+Beans,127
+Peanuts,567
+Almonds,579
+Cashews,553
+Walnuts,654
+
+Sugar,387
+Honey,304
+Chocolate,546
+Ice Cream,207
+Cake,257
